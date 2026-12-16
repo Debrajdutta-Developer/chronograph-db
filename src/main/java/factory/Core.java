@@ -303,28 +303,37 @@ public class Core {
                         break;
                     }
 
+                    if (dataLen < 5 || dataLen > 16 * 1024 * 1024) {
+                        throw new IOException("Invalid graph log record length: " + dataLen);
+                    }
                     byte[] data = new byte[dataLen];
                     try {
                         dis.readFully(data);
                     } catch (EOFException e) {
-                        break; // Truncated tail recovery
+                        break; // Ignore an incomplete final record only.
                     }
 
                     CRC32 crc = new CRC32();
                     crc.update(data);
                     if (crc.getValue() != expectedChecksum) {
-                        break; // Stop at corruption
+                        throw new IOException("Graph log checksum mismatch");
                     }
 
                     DataInputStream payloadDis = new DataInputStream(new ByteArrayInputStream(data));
                     byte type = payloadDis.readByte();
                     int payloadLen = payloadDis.readInt();
+                    if (payloadLen < 0 || payloadLen != payloadDis.available()) {
+                        throw new IOException("Invalid graph log payload length");
+                    }
 
                     if (type == 1) {
                         String id = readUTF(payloadDis);
                         long from = payloadDis.readLong();
                         long to = payloadDis.readLong();
                         int propSize = payloadDis.readInt();
+                        if (propSize < 0 || propSize > payloadDis.available() / 4) {
+                            throw new IOException("Invalid vertex property count");
+                        }
                         Map<String, String> props = new HashMap<>();
                         for (int i = 0; i < propSize; i++) {
                             String pk = readUTF(payloadDis);
@@ -340,6 +349,9 @@ public class Core {
                         long to = payloadDis.readLong();
                         double weight = payloadDis.readDouble();
                         int propSize = payloadDis.readInt();
+                        if (propSize < 0 || propSize > payloadDis.available() / 4) {
+                            throw new IOException("Invalid edge property count");
+                        }
                         Map<String, String> props = new HashMap<>();
                         for (int i = 0; i < propSize; i++) {
                             String pk = readUTF(payloadDis);
@@ -347,6 +359,11 @@ public class Core {
                             props.put(pk, pv);
                         }
                         edges.add(new EdgeRecord(id, src, tgt, from, to, weight, props));
+                    } else {
+                        throw new IOException("Unknown graph log record type: " + type);
+                    }
+                    if (payloadDis.available() != 0) {
+                        throw new IOException("Unexpected trailing bytes in graph log record");
                     }
                 }
             }
